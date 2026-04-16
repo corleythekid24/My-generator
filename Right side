@@ -1,0 +1,1250 @@
+<!-- Landing -->
+<div id="landing">
+  <div id="landingCard">
+    <div id="landingTitle">Image Prompt Optimizer</div>
+    <div id="landingSub">Infinite iterative prompt evolution based on your image votes.</div>
+    <div id="landingInputSlot" style="margin-top:16px;"></div>
+    <div id="startBar"><button id="startBtn">Start ▶</button></div>
+  </div>
+</div>
+
+<!-- Top bar with actions -->
+<div id="topBar">
+  <div id="topLeft">
+    <button id="showPromptsBtn" class="tbtn">📜 Prompts</button>
+    <button id="showSavedBtn" class="tbtn">🖼️ Saved</button>
+  </div>
+  <div id="topRight">
+    <button id="resetBtn" class="tbtn">🗑️ Reset</button>
+    <button id="debugBtn" class="tbtn">🧑‍💻</button>
+    <button id="commentsBtn" class="tbtn">💬</button>
+  </div>
+</div>
+
+<!-- Main feed -->
+<div id="main">
+  <div id="feed"></div>
+  <div id="sentinel" style="height:60px"></div>
+</div>
+
+<!-- Composer -->
+<div id="composerDock">
+  <div id="composerInner">
+    <div id="instWrap">
+      <textarea id="instInput" rows="3" placeholder="Describe what you want. E.g. “weird meme, low quality”"></textarea>
+      <script>
+        const exampleInstructions = [ "weird meme, low quality", "real life photo selfie with 2 friends, but one is a 2D style anime character", "modern-style yearbook photo but with a medieval peasants as students", "liminal space backrooms but it's a chuck e cheese", "dark souls boss fight but it's a really angry goose", "biblically accurate angel at mcdonalds at 3am", "extremely aesthetic instagram style girl dinner but it's monster energy and cheetos", "wedding photo but it's at a mcdonald's", "historical figure's wikipedia death section screenshot", "what my apartment would look like in a wes anderson film", "steam review for life, 0.2 hours on record", "ikea instruction manual for assembling your life together", "pokemon card but it's my therapist", "google maps street view of a dream i had", "linkedin profile for a medieval blacksmith", "weather app showing emotional forecast for next week", "duolingo notification but it's threatening me about my hobbies", "error message popup but it's life advice", "museum placard for a piece of furniture in my room", "screenshot of corporate terms and conditions page for a friendship", "tutorial quest log for basic adult tasks"];
+        let currentExampleInstructionIndex = 0;
+        const intervalId = setInterval(() => {
+          currentExampleInstructionIndex = (currentExampleInstructionIndex + 1) % exampleInstructions.length;
+          document.getElementById('instInput').placeholder = `Describe what you want. E.g. “${exampleInstructions[currentExampleInstructionIndex]}”`;
+        }, 3000);
+      </script>
+      <div id="instSpinner" class="instIcon"><div class="spinner"></div></div>
+      <div id="instTick" class="instIcon"><span class="tick">✓</span></div>
+    </div>
+  </div>
+</div>
+
+<!-- Hints -->
+<div id="helpHint">Tap the best images to improve your feed</div>
+<div id="refineHint">Noticing patterns you don’t like? Edit your instruction to steer the results.</div>
+
+<!-- Prompts modal -->
+<div id="promptsModal">
+  <button id="promptsCloseX" class="modalCloseX" aria-label="Close">✕</button>
+  <div id="promptsModalInner">
+    <div id="promptsModalTop">
+      <div><b>Prompts</b></div>
+      <!-- old inline Close removed/hidden by CSS -->
+      <button id="promptsModalClose" class="tbtn" style="padding:6px 8px;">Close</button>
+    </div>
+
+    <div id="promptsAddBar">
+      <div id="promptAddExplain">Prompts are added by the AI based on your instruction and votes, but you can manually add prompts here:</div>
+      <div id="promptAddRow">
+        <input id="promptAddInput" type="text" placeholder="Type a custom prompt and click Add" />
+        <button id="addPromptBtn">Add prompt</button>
+      </div>
+    </div>
+
+    <div id="promptsList"></div>
+  </div>
+</div>
+
+<!-- Debug Log modal -->
+<div id="logModal">
+  <button id="logCloseX" class="modalCloseX" aria-label="Close">✕</button>
+  <div id="logModalInner">
+    <div id="logModalTop">
+      <div><b>Event Log</b> <span id="logCount" style="opacity:.7;font-size:12px;"></span></div>
+      <div style="display:flex;gap:6px;">
+        <button id="logClear" class="tbtn" style="padding:6px 8px;">🗑️ Clear</button>
+        <button id="logExport" class="tbtn" style="padding:6px 8px;">Export JSON</button>
+        <!-- old inline Close removed/hidden by CSS -->
+        <button id="logModalClose" class="tbtn" style="padding:6px 8px;">Close</button>
+      </div>
+    </div>
+    <div id="logList"></div>
+  </div>
+</div>
+
+<div id="commentsModal">
+  <button id="commentsCloseX" class="modalCloseX" aria-label="Close">✕</button>
+  <div id="commentsModalInner">
+    <div id="commentsModalTop"><div></div></div>
+    <div id="commentsContainer" style="min-height:60vh;"></div>
+  </div>
+</div>
+
+<!-- Fullscreen overlay -->
+<div id="fsOverlay" aria-modal="true" role="dialog">
+  <button id="fsClose" aria-label="Close">✕</button>
+  <button id="fsPrev" class="fsNav" aria-label="Previous">◀</button>
+  <button id="fsNext" class="fsNav" aria-label="Next">▶</button>
+  <div id="fsInner">
+    <img id="fsImg" alt="">
+    <div id="fsActions"><button id="fsCopy">Copy prompt</button></div>
+    <div id="fsPrompt"></div>
+  </div>
+</div>
+
+<script>
+/* ===================== State & Logging ===================== */
+/* Lifecycle:
+   - Tasks live in: queued[] -> waiting[] (claimed capacity; shows "Waiting for prompt generation") -> running -> done/error
+*/
+
+const st = {
+  instruction: localStorage.getItem('instruction') || '',
+  instVersion: 1,     // bump on instruction changes
+  prompts: {},        // id -> { id, text, used, votes, score, createdAt, ver, stale, _claimed? }
+  order: [],
+
+  // tasks
+  queued: [],         // waiting their turn (beyond capacity)
+  waiting: [],        // top capacity slots, waiting for LLM prompt stock
+  tasksById: {},
+  inflight: 0,
+  firstImageShown: false,
+
+  // indices for anti-infinite-generation guard
+  nextIdx: 0,
+  lastSeenIdx: -1,
+  lastInteractedIdx: -1,
+  maxAllowedIndex: 29, // derived; initial = LEAD_CAP-1
+  numPromptBatchesGenerated: 0,
+
+  // text generation single-flight
+  textGenBusy: false,
+  textGenPromise: null,
+
+  // scheduler reentrancy guard
+  startBusy: false,
+
+  // hard gate to prevent any generation before Start is clicked
+  started: false,
+
+  // event log (last 1000)
+  events: [],
+
+  params: {
+    MAX_QUEUE: 32,           // keep this many (queued + waiting + running) tiles in view
+    PARALLEL: 5,             // parallel image generations
+    UNT_MIN_STOCK: 20,       // base floor for untested prompts
+    GEN_PROMPTS_BATCH: 5,    // generate text in small batches of 5
+    LEAD_CAP: 30,            // max images ahead of last seen/interacted
+    EXPLORATION_RATE: 0.50   // exploration vs exploitation tradeoff of the search algorithm
+  }
+};
+
+/* Friendly descriptions for high‑level event types */
+const EVENT_DESCRIPTIONS = {
+  'start': 'Started the session and queued initial image slots.',
+  'instruction_updated': 'Instruction edited; prompts will adapt.',
+  'queue_fill': 'Filling the visible grid with empty slots.',
+  'scheduler_tick': 'Scheduler cycle to claim capacity and dispatch generation.',
+  'task_waiting': 'Reserved a slot; waiting for prompt stock.',
+  'generation_started': 'Started generating an image from a prompt.',
+  'generation_succeeded': 'Image finished generating.',
+  'generation_failed': 'Image generation failed.',
+  'evo_generate_begin': 'Generating new prompts (batch of 5).',
+  'evo_generate_done': 'Finished generating prompts from the LLM and added them.',
+  'evo_prompts_added': 'Adding prompt(s) to the population.',
+  'manual_prompts_added': 'You manually added prompt(s) in the Prompts panel.',
+  'upvote': 'An image was upvoted; boosting its prompt.',
+  'reset': 'Reset app state (instruction kept).',
+};
+/* Only keep high‑level events; filter out noisy UI events */
+const LOG_ALLOWED = new Set(Object.keys(EVENT_DESCRIPTIONS));
+
+/* Metadata‑first logging; drop only huge/unsafe fields (e.g., data URLs) */
+function sanitizeForLog(data) {
+  const dropKeys = new Set(['url','image','html','data','body','preview']);
+  const out = {};
+  for (const [k,v] of Object.entries(data||{})) {
+    if (dropKeys.has(k)) {
+      if (k === 'url') {
+        const s = String(v || '');
+        out.urlKind = s.startsWith('data:') ? 'data' : (s ? 'http' : 'none');
+        out.urlLength = s.length || 0;
+      }
+      continue;
+    }
+    if (typeof v === 'string') {
+      out[k] = v.length > 280 ? (v.slice(0,280) + `… [omitted ${v.length-280} chars]`) : v;
+    } else if (Array.isArray(v)){
+      // Clamp strings inside arrays too
+      out[k] = v.map(x => typeof x === 'string' ? (x.length>280 ? x.slice(0,280)+'…' : x) : x);
+    } else if (typeof v === 'object' && v){
+      out[k] = sanitizeForLog(v);
+    } else {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+function logEvent(type, data={}) {
+  if (!LOG_ALLOWED.has(type)) return;
+  const ev = { t: new Date().toISOString(), type, ...sanitizeForLog(data) };
+  st.events.push(ev);
+  if (st.events.length > 1000) st.events.shift();
+  try { console.debug('[EV]', type, ev); } catch(_){}
+}
+
+/* ===================== Diversity boosts ===================== */
+
+const EXTRA_INSTRUCTIONS = [
+  "Look closely at the user instruction. What is their underlying intent? Deeply fulfill that intent.",
+  "Boldly explore variations that still obey the user instruction exactly; avoid timid small changes.",
+  "Prefer highly descriptive, concrete details over generic adjectives when appropriate.",
+  "Try a concise, comma-separated Stable Diffusion style for some prompts.",
+  "Try a Midjourney-style phrasing for one prompt; others can be plain descriptive.",
+  "Include camera language when appropriate (lens, shot type, angle) but only if consistent with the user instruction.",
+  "For one prompt, focus on mood/lighting; for another, focus on composition; keep both faithful to the user instruction.",
+  "Lean into the user instruction's constraints aggressively; do not add unrelated styles.",
+  "Include a simple list-like structure in one prompt (still one line) to pack key details.",
+  "Favor variation in specificity: some prompts terse, others richly detailed — all must match the user instruction exactly."
+];
+
+function maybeCurlyGuidance() {
+  if (Math.random() < 0.60){
+    return `\nUse curly brace syntax for diversity: You should generally add several curly brace blocks with pipe-separated variants anywhere (colors, lighting, expressions, locations, backgrounds, camera angle, clothing, themes, art/photo styles, etc.) while ensuring that all variants follow the user's instruction exactly. Example: "a {candid|studio|drone|selfie|cute illustrated} {portrait|panorama} of an {Nigerian|Scandinavian|...} ...".`;
+  }
+  return '';
+}
+
+/* ===================== Utils ===================== */
+
+const uid = (()=>{ let i=0; return (p='id') => p + (++i); })();
+
+function getAllPrompts() { return st.order.map(id => st.prompts[id]); }
+/* effective used counts (used + claimed) */
+function effUsed(p) { return (p.used||0) + (p._claimed||0); }
+function getUntestedPrompts() { return getAllPrompts().filter(p=>effUsed(p)===0 && !p.stale && p.ver===st.instVersion); }
+function getScoredPrompts() { return getAllPrompts().filter(p=>p.used>0 && !p.stale && p.ver===st.instVersion); }
+function recomputeScore(p) { p.score = (p.used>0) ? (p.votes / p.used) : 0; }
+function topByScore(limit=50) { return getScoredPrompts().slice().sort((a,b)=>b.score - a.score).slice(0,limit); }
+function weightedPickByScore(arr) {
+  if (!arr.length) return null;
+  const weights = arr.map(p=>Math.max(0, p.score));
+  const sum = weights.reduce((a,b)=>a+b,0);
+  if (sum<=0) return arr[Math.floor(Math.random()*arr.length)];
+  let r = Math.random()*sum, c=0;
+  for (let i=0;i<arr.length;i++){ c+=weights[i]; if (r<=c) return arr[i]; }
+  return arr[arr.length-1];
+}
+function parseNumberedOrBulletedList(s) {
+  if (!s) return [];
+  const lines = s.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+  const out=[];
+  for (let ln of lines){
+    let m = ln.match(/^\s*(\d+[\.\)\-:]|[•\-–])\s*(.+)$/);
+    if (m) out.push(m[2].trim());
+    else out.push(ln);
+  }
+  return out.map(t=>t.replace(/^"(.*)"$/,'$1').trim()).filter(Boolean);
+}
+function escapeHtml(s) { return (s||'').replace(/[&<>"']/g, m=>({'&':'&amp;','<':'&gt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m])); }
+
+/* ===== Curly-block validation & expansion (simple, no nesting/escaping) ===== */
+
+function isValidCurlyBlocks(str) {
+  if (typeof str !== 'string') return false;
+  if (/[\\][{}]/.test(str)) return false;
+  const opens = (str.match(/{/g) || []).length;
+  const closes = (str.match(/}/g) || []).length;
+  if (opens !== closes) return false;
+  const stripped = str.replace(/\{[^{}]+\}/g, '');
+  if (/[{}]/.test(stripped)) return false;
+  return true;
+}
+
+function evaluateCurlyFallback(str) {
+  if (typeof str !== 'string') return str;
+  return str.replace(/\{([^{}]+)\}/g, (_, inner)=>{
+    const opts = inner.split('|').map(x=>x.trim()).filter(Boolean);
+    if (!opts.length) return '';
+    return opts[Math.floor(Math.random()*opts.length)];
+  });
+}
+
+/* ===================== UI elements ===================== */
+
+const landingEl = document.getElementById('landing');
+const landingInputSlot = document.getElementById('landingInputSlot');
+const startBtn = document.getElementById('startBtn');
+
+const topBar = document.getElementById('topBar');
+const mainEl = document.getElementById('main');
+const feedEl = document.getElementById('feed');
+
+const composerDock = document.getElementById('composerDock');
+const instInput = document.getElementById('instInput');
+const instSpinner = document.getElementById('instSpinner');
+const instTick = document.getElementById('instTick');
+
+const helpHint = document.getElementById('helpHint');
+const refineHint = document.getElementById('refineHint');
+
+/* Prompts UI */
+const showPromptsBtn = document.getElementById('showPromptsBtn');
+const showSavedBtn = document.getElementById('showSavedBtn');
+const resetBtn = document.getElementById('resetBtn');
+const promptsModal = document.getElementById('promptsModal');
+const promptsModalClose = document.getElementById('promptsModalClose'); // hidden
+const promptsList = document.getElementById('promptsList');
+const promptAddInput = document.getElementById('promptAddInput');
+const addPromptBtn = document.getElementById('addPromptBtn');
+const promptsCloseX = document.getElementById('promptsCloseX');
+
+const commentsBtn = document.getElementById('commentsBtn');
+const commentsModal = document.getElementById('commentsModal');
+const commentsCloseX = document.getElementById('commentsCloseX');
+const commentsContainer = document.getElementById('commentsContainer');
+
+/* Debug Log UI */
+const debugBtn = document.getElementById('debugBtn');
+const logModal = document.getElementById('logModal');
+const logModalClose = document.getElementById('logModalClose'); // hidden
+const logList = document.getElementById('logList');
+const logCount = document.getElementById('logCount');
+const logClear = document.getElementById('logClear');
+const logExport = document.getElementById('logExport');
+const logCloseX = document.getElementById('logCloseX');
+
+/* Gallery + save animation */
+let gallery = null;
+function ensureGallery() { if (!gallery && typeof createMediaGallery === 'function') gallery = createMediaGallery(); return gallery; }
+function animateImageIntoTarget({imgEl, sourceEl, targetEl, durationMs, wiggle}={}) {
+  const srcRect = sourceEl.getBoundingClientRect()
+  let tgtRect = targetEl.getBoundingClientRect();
+  imgEl.style.cssText = `position:fixed;top:${srcRect.top}px;left:${srcRect.left}px;width:${srcRect.width}px;height:${srcRect.height}px;margin:0;pointer-events:none;z-index:9999;transition:top ${durationMs}ms cubic-bezier(.4,0,.2,1),left ${durationMs}ms cubic-bezier(.4,0,.2,1),width ${durationMs}ms cubic-bezier(.4,0,.2,1),height ${durationMs}ms cubic-bezier(.4,0,.2,1)`;
+  if (!imgEl.parentNode) document.body.appendChild(imgEl);
+  imgEl.getBoundingClientRect();
+  imgEl.style.top = tgtRect.top + tgtRect.height / 2 + 'px';
+  imgEl.style.left = tgtRect.left + tgtRect.width / 2 + 'px';
+  imgEl.style.width = imgEl.style.height = '0px';
+  
+  imgEl.addEventListener('transitionend', () => {
+    imgEl.remove();
+    if (!wiggle) return;
+    const anim = 'wiggle' + Math.random().toString(36).slice(2);
+    const styleEl = Object.assign(document.createElement('style'), {
+      id: anim,
+      textContent: `@keyframes ${anim}{0%,100%{transform:rotate(0deg)}20%{transform:rotate(-5deg)}40%{transform:rotate(5deg)}60%{transform:rotate(-3deg)}80%{transform:rotate(3deg)}}`
+    });
+    document.head.appendChild(styleEl);
+    targetEl.style.animation = `${anim} 400ms ease-in-out`;
+    targetEl.addEventListener('animationend', () => { targetEl.style.animation = ''; styleEl.remove(); }, { once: true });
+  }, { once: true });
+}
+
+/* ===================== Show/hide main views ===================== */
+
+function showLanding() {
+  composerDock.style.display='none';
+  topBar.style.display='none';
+  mainEl.style.display='none';
+  landingEl.style.display='flex';
+  if (instInput.parentElement !== landingInputSlot) landingInputSlot.appendChild(instInput);
+}
+
+function showMain() {
+  landingEl.style.display='none';
+  topBar.style.display='flex';
+  mainEl.style.display='block';
+  composerDock.style.display='block';
+  const instWrap = document.getElementById('instWrap');
+  if (instInput.parentElement !== instWrap) instWrap.insertBefore(instInput, instSpinner);
+}
+
+/* ===================== Start button ===================== */
+
+startBtn.onclick = ()=>{
+  st.instruction = instInput.value.trim();
+  localStorage.setItem('instruction', st.instruction);
+  st.started = true; /* gate lifted only after Start */
+  logEvent('start', { instructionLength: st.instruction.length });
+  showMain();
+  ensureQueue();
+  schedule();
+};
+
+/* ===================== Save indicator ===================== */
+
+let saveTimer = null;
+function setSaving(on) { instSpinner.style.display = on ? 'flex' : 'none'; if (on) instTick.style.display='none'; }
+function setSaved() { instSpinner.style.display='none'; instTick.style.display='flex'; }
+
+instInput.value = st.instruction;
+instInput.addEventListener('input', () => {
+  setSaving(true);
+  hideRefineHint(true);
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(()=>{
+    st.instruction = instInput.value.trim();
+    localStorage.setItem('instruction', st.instruction);
+
+    // Mark existing prompts stale and bump instruction version
+    st.instVersion++;
+    for (const id of st.order){ st.prompts[id].stale = true; }
+
+    setSaved();
+    logEvent('instruction_updated', { length: st.instruction.length, instVersion: st.instVersion });
+    ensureQueue();   // harmless before Start due to guard
+    schedule();      // harmless before Start due to guard
+  }, 700);
+});
+
+/* ===================== Prompts modal ===================== */
+
+function openPromptsModal() {
+  promptsList.innerHTML='';
+
+  // Sort by score (highest first). Treat fresh (used==0) as score 0.
+  const arr = getAllPrompts().slice().sort((a,b)=>{
+    if (b.score !== a.score) return b.score - a.score;
+    if (b.votes !== a.votes) return b.votes - a.votes;
+    return a.createdAt - b.createdAt;
+  });
+
+  if (!arr.length){
+    const row = document.createElement('div'); row.className='promptRow'; row.textContent='No prompts yet.';
+    promptsList.appendChild(row);
+  } else {
+    for (let p of arr){
+      const row = document.createElement('div'); row.className='promptRow';
+      const title = document.createElement('div');
+      const badgeText = (effUsed(p) === 0) ? 'Fresh' : p.score.toFixed(3); /* Fresh considers claimed */
+      title.innerHTML = `<span class="scoreBadge">${badgeText}</span>${escapeHtml(p.text)}`;
+      const meta = document.createElement('div'); meta.className='promptMeta';
+      meta.textContent = `votes: ${p.votes} • views: ${p.used}${p.used===0?' • not used yet':''}${p.stale?' • stale for current instruction':''}`;
+      const copyBtn = document.createElement('div'); copyBtn.textContent = "📋 Copy"; copyBtn.className='promptRowCopyBtn';
+      row.appendChild(copyBtn);
+      copyBtn.onclick = async (e)=>{
+        e.stopPropagation();
+        await navigator.clipboard.writeText(p.text).then(_ => { copyBtn.textContent='✅ Copied!'; }).catch(console.error);
+        setTimeout(()=> copyBtn.textContent = '📋 Copy', 1200);
+      };
+      row.appendChild(title); row.appendChild(meta);
+      promptsList.appendChild(row);
+    };
+  }
+  promptsModal.style.display='flex';
+}
+function closePromptsModal() { promptsModal.style.display='none'; }
+
+showPromptsBtn.onclick = openPromptsModal;
+promptsCloseX.onclick = closePromptsModal;
+promptsModal.addEventListener('click', (e)=>{ if (e.target===promptsModal) closePromptsModal(); });
+
+/* Manual add */
+function addManualPrompts(text){
+  const lines = parseNumberedOrBulletedList(text).filter(Boolean);
+  const before = getAllPrompts().length;
+  const added = addPrompts(lines);
+  const after = getAllPrompts().length;
+  const count = after - before;
+  if (count > 0) {
+    logEvent('manual_prompts_added', { count, prompts: added.map(p=>p.text) });
+  }
+  openPromptsModal(); // re-render
+}
+addPromptBtn.onclick = () => {
+  const t = (promptAddInput.value || '').trim();
+  if (!t) return;
+  addManualPrompts(t);
+  promptAddInput.value = '';
+};
+promptAddInput.addEventListener('keydown',(e)=> {
+  if (e.key === 'Enter' && !e.shiftKey){ e.preventDefault(); addPromptBtn.click(); }
+});
+
+/* ===================== Debug Log modal ===================== */
+
+function renderLogModal() {
+  logList.innerHTML='';
+  const evs = st.events.slice().reverse(); // newest first
+  logCount.textContent = `(${st.events.length} events)`;
+  for (const ev of evs) {
+    const row = document.createElement('div'); row.className='logRow';
+    const meta = document.createElement('div'); meta.className='logMeta';
+    const time = new Date(ev.t).toLocaleTimeString();
+    const desc = EVENT_DESCRIPTIONS[ev.type] || '';
+    meta.textContent = `${time} — ${desc} (${ev.type})`;
+    const pre = document.createElement('div');
+    const data = Object.assign({}, ev); delete data.t; delete data.type;
+    pre.textContent = JSON.stringify(data, null, 2);
+    row.appendChild(meta); row.appendChild(pre);
+    logList.appendChild(row);
+  }
+}
+
+function openLogModal(){ renderLogModal(); logModal.style.display='flex'; }
+function closeLogModal(){ logModal.style.display='none'; }
+function clearLog(){ st.events = []; renderLogModal(); }
+
+debugBtn.onclick = openLogModal;
+logCloseX.onclick = closeLogModal;
+logModal.addEventListener('click', (e)=>{ if (e.target===logModal) closeLogModal(); });
+logClear.onclick = clearLog;
+logExport.onclick = ()=>{
+  const blob = new Blob([JSON.stringify(st.events, null, 2)], {type:'application/json'});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = `events-${Date.now()}.json`;
+  a.click();
+  URL.revokeObjectURL(url);
+};
+
+/* ===================== Comments modal ===================== */
+let commentsEl = null;
+function openComments() {
+  commentsModal.style.display='flex';
+  if(!commentsEl) {
+    commentsEl = root.tabbedCommentsPlugin({ channels:root.commentChannels, defaultCommentOptions:root.defaultCommentOptions, allowBots:false, fillHeight:false });
+    if(commentsEl) commentsContainer.appendChild(commentsEl);
+  }
+}
+function closeComments(){ commentsModal.style.display='none'; }
+commentsBtn.onclick = openComments;
+commentsCloseX.onclick = closeComments;
+commentsModal.addEventListener('click', (e)=>{ if (e.target===commentsModal) closeComments(); });
+
+/* ===================== Fullscreen overlay ===================== */
+
+const fsOverlay = document.getElementById('fsOverlay');
+const fsImg = document.getElementById('fsImg');
+const fsPrompt = document.getElementById('fsPrompt');
+const fsPrev = document.getElementById('fsPrev');
+const fsNext = document.getElementById('fsNext');
+const fsCopy = document.getElementById('fsCopy');
+let fsCurrentTaskId = null;
+let fsPromptToCopy = '';
+
+document.getElementById('fsClose').onclick = ()=> fsOverlay.style.display='none';
+fsOverlay.addEventListener('click', (e)=>{ if (e.target===fsOverlay) fsOverlay.style.display='none'; });
+
+document.addEventListener('keydown', (e)=>{
+  if (fsOverlay.style.display !== 'flex') return;
+  if (e.key === 'Escape' || e.key === 'Esc'){ fsOverlay.style.display = 'none'; }
+  else if (e.key === 'ArrowLeft'){ e.preventDefault(); navFullscreen(-1); }
+  else if (e.key === 'ArrowRight'){ e.preventDefault(); navFullscreen(1); }
+});
+
+/* open from a task & navigation that skips unfinished */
+function gatherDoneTasksSorted(){
+  return Object.values(st.tasksById).filter(t => t && t.state === 'done' && t.ui && t.ui.imgEl).sort((a,b)=> a.idx - b.idx);
+}
+function setFullscreenFromTask(task){
+  if (!task || !task.ui || !task.ui.imgEl) return;
+  const p = st.prompts[task.promptId];
+  const promptText = p ? p.text : (task.resolvedText || '');
+  fsImg.src = task.ui.imgEl.src;
+  fsPrompt.textContent = promptText;
+  fsPromptToCopy = promptText;
+  fsImg.classList.toggle('upvoted', !!task.ui.upvoted); /* NEW (4) */
+  fsCurrentTaskId = task.id;
+  fsOverlay.style.display='flex';
+}
+function openFullscreenForTask(task){ setFullscreenFromTask(task); } /* alias */
+
+/* left/right controls */
+function navFullscreen(step){
+  const arr = gatherDoneTasksSorted();
+  if (!arr.length) return;
+  let i = Math.max(0, arr.findIndex(t=>t.id === fsCurrentTaskId));
+  const j = (i + step + arr.length) % arr.length;
+  setFullscreenFromTask(arr[j]);
+}
+fsPrev.onclick = (e)=>{ e.stopPropagation(); navFullscreen(-1); };
+fsNext.onclick = (e)=>{ e.stopPropagation(); navFullscreen(1); };
+
+/* copy button */
+fsCopy.onclick = async (e)=>{
+  e.stopPropagation();
+  try {
+    await navigator.clipboard.writeText(fsPromptToCopy || '');
+    fsCopy.textContent = 'Copied!';
+    setTimeout(()=> fsCopy.textContent = 'Copy prompt', 1200);
+  } catch (err){
+    console.warn('Copy failed:', err);
+  }
+};
+
+/* ===================== Help & refine hints ===================== */
+
+function helpDismissCount(){
+  const n = parseInt(localStorage.getItem('HELP_HINT_DISMISS_COUNT')||'0',10);
+  return isNaN(n) ? 0 : n;
+}
+function incrementHelpDismiss(){
+  const n = helpDismissCount() + 1;
+  localStorage.setItem('HELP_HINT_DISMISS_COUNT', String(n));
+}
+function shouldShowHelp(){ return helpDismissCount() < 5; }
+
+function likeCount(){
+  return parseInt(localStorage.getItem('LIKE_COUNT')||'0',10) || 0;
+}
+function incrementLikeCount(){
+  const n = likeCount() + 1;
+  localStorage.setItem('LIKE_COUNT', String(n));
+  if (n >= 10) maybeShowRefineHint();
+}
+
+function hideRefineHint(permanent=false){
+  refineHint.style.display='none';
+  if (permanent) localStorage.setItem('REFINE_HINT_DISMISSED','1');
+}
+function maybeShowRefineHint(){
+  if (localStorage.getItem('REFINE_HINT_DISMISSED') === '1') return;
+  if (refineHint.style.display!=='block'){ refineHint.style.display='block'; }
+}
+refineHint.addEventListener('click', ()=> hideRefineHint(true));
+
+/* ===================== Cards ===================== */
+
+function createCard(){
+  const card = document.createElement('div'); card.className='card';
+  const inner = document.createElement('div'); inner.className='cardInner';
+
+  const loading = document.createElement('div'); loading.className='loadingWrap';
+  const spin = document.createElement('div'); spin.className='miniSpinner';
+  const ph = document.createElement('div'); ph.className='ph'; ph.textContent='⏳ Queued';
+  loading.appendChild(spin); loading.appendChild(ph);
+
+  const fsBtn = document.createElement('button'); fsBtn.className='fsBtn'; fsBtn.textContent='🔍';
+  const saveBtn = document.createElement('button'); saveBtn.className='saveBtn'; saveBtn.textContent='💾 Save';
+  const thumbBadge = document.createElement('div'); thumbBadge.className='thumbBadge'; thumbBadge.textContent='👍';
+
+  /* hover prompt bar placeholder */
+  const promptHover = document.createElement('div'); promptHover.className='promptHover'; promptHover.style.display='none';
+
+  inner.appendChild(loading);
+  card.appendChild(inner); card.appendChild(fsBtn); card.appendChild(saveBtn); card.appendChild(thumbBadge);
+  card.appendChild(promptHover);
+
+  return { card, inner, ph, fsBtn, saveBtn, thumbBadge, promptHover, imgEl:null, upvoted:false, setLoading(msg){ this.ph.textContent = msg; } };
+}
+
+function attachImageToCard(task, url, promptObj, resolvedText){
+  if (!st.firstImageShown){
+    st.firstImageShown = true;
+    if (shouldShowHelp()){ helpHint.style.display='block'; }
+  }
+
+  const ui = task.ui;
+  const img = new Image(); img.src = url; img.alt = ''; img.className='imgEl';
+  ui.inner.innerHTML=''; ui.inner.appendChild(img); ui.imgEl = img;
+
+  /* fill & enable hover preview */
+  ui.promptHover.textContent = (promptObj && promptObj.text) ? promptObj.text : '';
+  ui.promptHover.style.display = 'block';
+
+  // Upvote on card click (only when an image exists)
+  let lastPressDownTime;
+  ui.card.onpointerdown = (e) => {
+    if (e.target !== ui.card && e.target !== ui.imgEl) return;
+    lastPressDownTime = Date.now();
+  };
+  ui.card.onpointerup = (e) => {
+    if (e.target !== ui.card && e.target !== ui.imgEl) return;
+    const pressDuration = Date.now() - lastPressDownTime;
+    if (pressDuration > 200) return;
+    const wasUp = ui.upvoted;
+    ui.upvoted = !ui.upvoted;
+    ui.card.classList.toggle('upvoted', ui.upvoted);
+    const p = promptObj;
+    if (ui.upvoted){
+      p.votes += 1;
+      incrementLikeCount();
+      if (helpHint.style.display==='block'){ helpHint.style.display='none'; incrementHelpDismiss(); }
+      maybeShowRefineHint();
+
+      // If user upvotes an image that had curly blocks, then add the resolved prompt (i.e. with curly blocks resolved) to the prompt population:
+      if (/\{[^{}]+\}/.test(p.text) && resolvedText && !/\{/.test(resolvedText)){
+        const added = addPrompts([resolvedText]);
+        if (added.length){ logEvent('evo_prompts_added', { count: added.length, prompts: added.map(x=>x.text) }); }
+      }
+
+      recomputeScore(p);
+      logEvent('upvote', { promptId: p.id, votes: p.votes, used: p.used, score: p.score, promptText: p.text });
+    } else {
+      p.votes = Math.max(0, p.votes - 1);
+      recomputeScore(p);
+    }
+    st.lastInteractedIdx = Math.max(st.lastInteractedIdx, Number(ui.card.dataset.idx)||0);
+    updateLeadCapBound();
+  };
+
+  // Show fullscreen button
+  ui.fsBtn.style.display='block';
+  ui.fsBtn.onclick = (e)=>{ e.stopPropagation(); openFullscreenForTask(task); }; 
+
+  // Save button
+  ui.saveBtn.style.display='block';
+  ui.saveBtn.onclick = async (e)=>{
+    e.stopPropagation();
+    try {
+      const g = ensureGallery();
+      const blob = await fetch(url).then(r=>r.blob());
+      await g.add(blob, { info: { prompt: String(promptObj.text||'') } });
+      // animate into Show Saved button
+      const ghost = img.cloneNode(false);
+      ghost.src = img.src;
+      animateImageIntoTarget({ imgEl: ghost, sourceEl: img, targetEl: showSavedBtn, durationMs:700, wiggle:true });
+    } catch(err){
+      console.warn('Save failed:', err);
+    }
+  };
+}
+
+/* ===================== Prompt list management ===================== */
+
+function addPrompts(texts){
+  const added=[];
+  for (let t of texts){
+    t = (''+t).trim();
+    if (!t) continue;
+    if (!isValidCurlyBlocks(t)){ continue; }
+    const exists = st.order.some(id => st.prompts[id].text.toLowerCase()===t.toLowerCase());
+    if (exists){ continue; }
+    const id = uid('p');
+    st.prompts[id] = { id, text:t, used:0, votes:0, score:0, createdAt:Date.now(), ver: st.instVersion, stale:false, _claimed:0 };
+    st.order.push(id);
+    added.push(st.prompts[id]);
+  }
+  if (added.length){
+    logEvent('evo_prompts_added', { count: added.length, prompts: added.map(p=>p.text) });
+  }
+  return added;
+}
+
+/* ===================== LLM prompt generation (single-flight) ===================== */
+
+function parseList(s){ return parseNumberedOrBulletedList(s); }
+
+/* Target: keep enough *fresh* prompts based on current pending */
+function targetUntestedStock(){
+  const pending = st.queued.length + st.waiting.length + st.inflight;
+  const buffer = Math.max(5, st.params.GEN_PROMPTS_BATCH * 2);
+  return Math.max(st.params.UNT_MIN_STOCK, pending + buffer);
+}
+
+async function ensureUntestedStock(minStock){
+  if (!st.started) return; /* do not pre-generate text on landing */
+  if (getUntestedPrompts().length >= minStock) return;
+  if (st.textGenBusy) { await st.textGenPromise; return; }
+  const inst = st.instruction || '';
+  if (!inst.trim()) return;
+
+  st.textGenBusy = true;
+  st.textGenPromise = (async ()=>{
+    try {
+      if (getUntestedPrompts().length >= minStock) return;
+
+      const k = st.params.GEN_PROMPTS_BATCH; // 5
+      const longMode = st.numPromptBatchesGenerated > 0 && Math.random() < 0.5; // only have a chance of long mode after the first batch, to prevent longer delay in getting the first prompts generated (while user is waiting)
+      logEvent('evo_generate_begin', { wantStock: minStock, batch: k, longMode, instVersion: st.instVersion });
+
+      // sample best prompts for optional guidance (current instruction only)
+      const good = getAllPrompts().filter(p=>p.votes>0 && p.score>0 && !p.stale && p.ver===st.instVersion);
+      let exampleText = '';
+      if (good.length && Math.random() < 0.7) {
+        const pool = good.slice();
+        const picks=[];
+        const want = Math.min(3, pool.length);
+        for (let i=0;i<want;i++){
+          const pick = weightedPickByScore(pool) || pool[Math.floor(Math.random()*pool.length)];
+          if (!pick) break;
+          picks.push(pick);
+          const idx = pool.indexOf(pick); if (idx>=0) pool.splice(idx,1);
+        }
+        if (picks.length){
+          exampleText = `\n\nBelow are some prompts that the user previously rated highly. Look for patterns in these prompts which might indicate the specific things that the user likes. You should try to breed/combine their best parts into NEW prompts that the user will love even more. You must ensure that you exactly match the user instruction; do not copy verbatim; do not conflict with user instruction; include ALL details specified in the instruction. Try to break new ground while staying true to what the user likes and wants, to ensure your prompts get a high rating from the user.\n<highly_rated_prompts>\n${picks.map(p=>`- ${p.text}`).join('\n')}\n</highly_rated_prompts>`;
+        }
+      }
+
+      const extra = EXTRA_INSTRUCTIONS[Math.floor(Math.random()*EXTRA_INSTRUCTIONS.length)];
+      const curly = maybeCurlyGuidance();
+      const lengthGuide = longMode ? `\n\nLength: Make each prompt about twice as long as usual—a short paragraph (~${40 + Math.round(Math.random()*10)*10} words).` : "";
+
+      const rules = [
+        `- One prompt per line (no commentary or numbering).`,
+        `- Keep the user's style/constraints; do not add unrelated styles; do not conflict with the instruction.`,
+        `- Include *ALL* details specified in the user instruction in each prompt. Make the prompt longer if needed to include *everything* that the user instruction specifies, creatively rephrased and creatively expanded into an image generation prompt.`,
+        // `- Vary subject matter and scene framing; only vary composition/camera angle/shot type if the instruction does not explicitly fix them.`,
+        `- Vary prompt length across the ${k} outputs (mix concise and richly detailed).`,
+        `- If there are multiple possible interpretations of the user instruction, then feel free to try a different interpretation for each prompt.`,
+        `- Avoid near-duplicates. Aim for full exploratory diversity within the constraints of the user instruction.`,
+        `- Strongly and eagerly lean into the *exact* type of image the user is asking for - pay ultra close attention to exactly what the user instructions ask for, and the deep intent behind the instruction. Within each prompt, use strong and repeated emphasis on the *key* aspects that the user wants, so you force the image generation model to generate exactly the type of image that the user is asking for. Sometimes the image generation model is dumb and needs to hear the same thing repeated in multiple different ways, with synonyms and rephrasing, so it gets the right idea about exactly what the prompt is asking for.`,
+      ].filter(a => a).join('\n');
+
+      const sys =
+`<user_instruction>
+${inst}
+</user_instruction>
+
+Generate ${k} NEW image prompts that EXACTLY satisfy the user_instruction; do not copy verbatim; do not conflict with user instruction; include ALL details specified in the user instruction.${lengthGuide}
+${exampleText}
+
+Extra guide: ${extra}${curly}
+
+Rules:
+${rules}`;
+
+      let text;
+      try {
+        text = await generateText(sys);
+        // clean up random stuff:
+        text = text.replaceAll("[", "(").replaceAll("]", ")");
+        text = text.replaceAll("Midjourney prompt: ", "").replaceAll("Midjourney: ", "");
+      } catch(e) {
+        return;
+      }
+      const lines = parseList(text);
+      const added = addPrompts(lines);
+      const avgLen = added.length ? Math.round(added.reduce((a,p)=>a+p.text.length,0)/added.length) : 0;
+      if(added.length) st.numPromptBatchesGenerated++;
+      logEvent('evo_generate_done', { count: added.length, avgLen, freshAfter: getUntestedPrompts().length, prompts: added.map(p=>p.text) });
+
+      schedule();
+    } finally {
+      st.textGenBusy = false;
+      st.textGenPromise = null;
+    }
+  })();
+
+  await st.textGenPromise;
+}
+
+/* ===================== Prompt choice (5/8) ===================== */
+
+function choosePromptForTask(){
+  // Only prompts for the current instruction
+  const all = getAllPrompts().filter(p=>!p.stale && p.ver===st.instVersion);
+
+  // avoid picking prompts already claimed by other inflight tasks
+  const scored = all.filter(p=>p.score>0 && p.used>0 && (p._claimed||0)===0);
+  const untestedZeroClaim = all.filter(p=>effUsed(p)===0);
+
+  // Prefer exploitation some of the time when we have known goods (unclaimed)
+  if (scored.length && Math.random() < (1-st.params.EXPLORATION_RATE)){
+    const pool = topByScore(12).filter(p=> (p._claimed||0)===0 );
+    const pick = weightedPickByScore(pool) || pool[0];
+    if (pick) return pick;
+  }
+
+  if (untestedZeroClaim.length){
+    // randomize among untested zero-claim to mix the first batch
+    return untestedZeroClaim[Math.floor(Math.random()*untestedZeroClaim.length)];
+  }
+
+  // fallback: include claimed but prefer lower usage
+  const byScore = all.slice().sort((a,b)=>{
+    if (b.score !== a.score) return b.score - a.score;
+    if (effUsed(a) !== effUsed(b)) return effUsed(a) - effUsed(b);
+    return a.createdAt - b.createdAt;
+  });
+  const weighted = weightedPickByScore(byScore.slice(0,12));
+  return weighted || byScore[0] || null;
+}
+
+/* Fallback chooser: if no current-version prompts, allow high-score *stale* prompts (weighted by score) */
+function choosePromptIncludingStaleIfNeeded(){
+  // try normal selection first
+  let p = choosePromptForTask();
+  if (p) return p;
+
+  // fallback #1: scored stale prompts
+  const staleScored = getAllPrompts().filter(pp => (pp.stale || pp.ver!==st.instVersion) && pp.used>0 && pp.score>0 && (pp._claimed||0)===0);
+  if (staleScored.length){
+    const pool = staleScored.slice().sort((a,b)=> b.score - a.score).slice(0,12);
+    return weightedPickByScore(pool) || pool[0];
+  }
+
+  // fallback #2: any scored prompts (regardless of version)
+  const anyScored = getAllPrompts().filter(pp => pp.used>0 && pp.score>0 && (pp._claimed||0)===0);
+  if (anyScored.length){
+    const pool = anyScored.slice().sort((a,b)=> b.score - a.score).slice(0,12);
+    return weightedPickByScore(pool) || pool[0];
+  }
+
+  // final fallback: any prompt at all
+  const any = getAllPrompts();
+  return any[0] || null;
+}
+
+/* ===================== Queue / Scheduler (with 'waiting' state for top capacity) ===================== */
+
+function updateLeadCapBound(){
+  st.maxAllowedIndex = Math.max(st.lastSeenIdx, st.lastInteractedIdx) + st.params.LEAD_CAP;
+}
+
+function createQueuedTask(){
+  const ui = createCard();
+  const task = { id: uid('t'), state:'queued', ui, promptId: null, resolvedText: null, idx: st.nextIdx };
+  st.tasksById[task.id] = task;
+  st.queued.push(task);
+  ui.card.dataset.tid = task.id;
+  ui.card.dataset.idx = String(st.nextIdx);
+  feedEl.appendChild(ui.card);
+
+  // Observe this card to advance "seen" index
+  if (window.cardIO) window.cardIO.observe(ui.card);
+
+  st.nextIdx++;
+  return task;
+}
+
+/* ensure we have N tiles visible, but never run indefinitely: cap creation to LEAD_CAP beyond last seen/interacted */
+function ensureQueue(){
+  if (!st.started) return; /* gate while on landing */
+  if (!(st.instruction || '').trim()) return;
+
+  // compute how many *new* tiles we are allowed to create based on lead cap
+  updateLeadCapBound();
+  const allowedNew = Math.max(0, (st.maxAllowedIndex + 1) - st.nextIdx);
+
+  const pending = st.queued.length + st.waiting.length + st.inflight;
+  const rawNeed = Math.max(0, st.params.MAX_QUEUE - pending);
+  const need = Math.min(rawNeed, allowedNew);
+
+  for (let i=0;i<need;i++) createQueuedTask();
+  logEvent('queue_fill', { pending, need, allowedNew, max: st.params.MAX_QUEUE, queued: st.queued.length, waiting: st.waiting.length, inflight: st.inflight, lastSeenIdx: st.lastSeenIdx, lastInteractedIdx: st.lastInteractedIdx, maxAllowedIndex: st.maxAllowedIndex });
+}
+
+async function schedule(){
+  if (!st.started) return; /* gate while on landing */
+  if (st.startBusy) return;
+  st.startBusy = true;
+  logEvent('scheduler_tick', { queued: st.queued.length, waiting: st.waiting.length, inflight: st.inflight });
+
+  try {
+    /* 🔧 Do NOT block on prompt generation. Kick it off in the background. */
+    ensureUntestedStock(targetUntestedStock());
+
+    // Fill 'waiting' up to capacity immediately so the first N show "Generating prompt..."
+    let slots = Math.max(0, st.params.PARALLEL - (st.inflight + st.waiting.length));
+    while (slots > 0 && st.queued.length){
+      const task = st.queued.shift();
+      task.state = 'waiting';
+      task.ui.setLoading('⏳ Generating prompt...');
+      st.waiting.push(task);
+      slots--;
+      logEvent('task_waiting', { tid: task.id, idx: task.idx });
+    }
+
+    // Start tasks from 'waiting' when we have any prompts; NEVER block on text generation
+    let progressed = true;
+    while (progressed){
+      progressed = false;
+      for (let i=0;i<st.waiting.length;i++){
+        if (st.inflight >= st.params.PARALLEL) break;
+        const task = st.waiting[i];
+
+        // Try current-version prompts first
+        let p = choosePromptForTask();
+
+        if (!p){
+          // Fire-and-forget: keep topping up prompt stock
+          ensureUntestedStock(targetUntestedStock());
+
+          // Prefer stale high-scoring prompts rather than blocking UI
+          p = choosePromptIncludingStaleIfNeeded();
+
+          // If we literally have zero prompts in memory, block once to fetch some
+          if (!p && getAllPrompts().length === 0){
+            try { await ensureUntestedStock(5); } catch(_){}
+            p = choosePromptIncludingStaleIfNeeded() || choosePromptForTask();
+          }
+        }
+
+        if (!p) { continue; }
+
+        task.promptId = p.id;
+        const resolved = evaluateCurlyFallback(p.text);
+        task.resolvedText = resolved;
+
+        /* reserve this prompt immediately to avoid duplicate picks */
+        p._claimed = (p._claimed||0) + 1;
+
+        task.state = 'running';
+        task.ui.setLoading('🎨 Generating image…');
+        st.inflight++;
+        st.waiting.splice(i,1);
+        i--;
+        
+        {
+          let logObj = { tid: task.id, promptId: p.id, promptText: p.text };
+          if(resolved !== p.text) logObj.resolvedText = resolved;
+          logEvent('generation_started', logObj);
+        }
+
+        (async ()=>{
+          try {
+            const url = await generateImage(resolved, {resolution:"768x768"});
+            p.used += 1;
+            recomputeScore(p);
+            attachImageToCard(task, url, p, resolved);
+            task.state='done';
+            logEvent('generation_succeeded', { tid: task.id, promptId: p.id, votes: p.votes, used: p.used, score: p.score });
+          } catch (e){
+            task.ui.setLoading('⚠ generation failed');
+            task.ui.ph.style.color = '#d66';
+            task.state='error';
+            logEvent('generation_failed', { tid: task.id, error: String(e).slice(0,160) });
+          } finally {
+            /* release reservation */
+            p._claimed = Math.max(0, (p._claimed||1) - 1);
+
+            st.inflight--;
+            ensureQueue();
+            schedule();
+          }
+        })();
+
+        progressed = true;
+        if (st.inflight >= st.params.PARALLEL) break;
+      }
+    }
+
+    // If capacity remains, pull more into waiting
+    slots = Math.max(0, st.params.PARALLEL - (st.inflight + st.waiting.length));
+    while (slots > 0 && st.queued.length){
+      const task = st.queued.shift();
+      task.state = 'waiting';
+      task.ui.setLoading('⏳ Generating prompt...');
+      st.waiting.push(task);
+      slots--;
+      logEvent('task_waiting', { tid: task.id, idx: task.idx });
+    }
+  } finally {
+    st.startBusy = false;
+  }
+}
+
+/* ===================== Sentinel & Card observers ===================== */
+
+const sentinel = document.getElementById('sentinel');
+let io;
+function setupSentinelObserver(){
+  if (io) io.disconnect();
+  io = new IntersectionObserver((entries)=>{
+    for (const e of entries){
+      if (e.isIntersecting){
+        ensureQueue();
+        schedule();
+      }
+    }
+  }, { root:null, rootMargin:'1200px', threshold:0 });
+  io.observe(sentinel);
+}
+
+window.cardIO = null;
+function setupCardObserver(){
+  if (window.cardIO) window.cardIO.disconnect();
+  window.cardIO = new IntersectionObserver((entries)=>{
+    for (const e of entries){
+      if (e.isIntersecting){
+        const idx = Number(e.target.dataset.idx||'-1');
+        if (!isNaN(idx)) {
+          if (idx > st.lastSeenIdx){ st.lastSeenIdx = idx; updateLeadCapBound(); }
+        }
+      }
+    }
+  }, { root:null, rootMargin:'1000px', threshold:0.01 });
+}
+
+/* ===================== Reset ===================== */
+
+function hardResetExceptInstruction(){
+  const keepInst = st.instruction;
+
+  st.prompts = {}; st.order = [];
+  st.queued = []; st.waiting = []; st.tasksById = {};
+  st.inflight = 0; st.firstImageShown = false;
+  st.textGenBusy = false; st.textGenPromise = null; st.startBusy = false;
+
+  // reset indices
+  st.nextIdx = 0; st.lastSeenIdx = -1; st.lastInteractedIdx = -1; updateLeadCapBound();
+
+  feedEl.innerHTML = '';
+  if (io) io.disconnect();
+  if (window.cardIO) window.cardIO.disconnect();
+
+  st.started = false; /* go back to gated landing */
+
+  showLanding();
+  instInput.value = keepInst;
+  instSpinner.style.display='none'; instTick.style.display='none';
+  logEvent('reset');
+}
+
+resetBtn.onclick = ()=>{
+  if (!confirm("Reset everything except your instruction and saved images?")) return;
+  hardResetExceptInstruction();
+};
+
+/* ===================== Boot ===================== */
+
+document.addEventListener('DOMContentLoaded', ()=>{
+  landingInputSlot.appendChild(instInput);
+  if (st.instruction) instInput.value = st.instruction;
+  setSaved();
+  setupSentinelObserver();
+  setupCardObserver();
+  updateLeadCapBound();
+
+  // Show Saved opens the gallery
+  showSavedBtn.onclick = ()=>{ const g = ensureGallery(); if (g) g.show(); };
+});
+</script>
+
+<style>
+  html { color-scheme: light dark; }
+  body { text-align:left; margin:0; background:#0b0b0b; color:#eee; font-family:system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,Apple Color Emoji,Segoe UI Emoji; }
+  a,button { cursor:pointer; }
+  button[disabled], textarea[disabled] { opacity:.5; cursor:default !important; }
+
+  /* Landing */
+  #landing { min-height:100vh; display:flex; align-items:center; justify-content:center; padding:24px; }
+  #landingCard { width:100%; max-width:900px; text-align:center; }
+  #landingTitle { font-weight:800; font-size:22px; letter-spacing:.2px; }
+  #landingSub { opacity:.7; font-size:13px; margin-top:6px; }
+  #startBar { display:flex; gap:8px; justify-content:center; margin-top:12px; flex-wrap:wrap; }
+  #startBtn { padding:12px 18px; border-radius:12px; border:1px solid #20b45a; background:linear-gradient(135deg,#2bd26a,#1ea95e); color:#0b0b0b; font-weight:800; letter-spacing:.2px; }
+  #startBtn:hover { filter:brightness(1.03); }
+
+  /* Top bar */
+  #topBar { display:none; position:sticky; top:0; z-index:5; align-items:center; padding:6px; border-bottom:1px solid #1e1e1e; background:rgba(10,10,10,.96); justify-content:space-between; }
+  #topLeft, #topRight { display:flex; gap:8px; align-items:center; }
+  .tbtn { font-size:14px; border:1px solid #2a2a2a; background:#141414; color:#eee; border-radius:8px; padding:4px 6px; }
+  #showPromptsBtn { background: light-dark(#2151ff, #2b6cff); border-color: light-dark(#1b45d6, #355dff); color:#fff; font-weight:600; }
+  #showSavedBtn { font-weight:700; }
+
+  /* Main layout */
+  #main { display:none; }
+  #feed { max-width:1500px; margin:0 auto; padding:12px 10px 140px; display:grid; grid-template-columns:repeat(auto-fill,minmax(260px,1fr)); gap:10px; align-items:stretch; }
+
+  /* Cards */
+  .card { position:relative; background:#0b0b0b; border:1px solid #1f1f1f; border-radius:10px; overflow:hidden; display:flex; aspect-ratio:1/1; min-height:0; }
+  .cardInner { flex:1; display:flex; align-items:center; justify-content:center; width:100%; height:100%; min-height:0; }
+  .imgEl { display:block; width:100%; height:100%; object-fit:cover; background:#000; cursor:pointer; }
+  .card.upvoted { border-color:#2bd26a; box-shadow:0 0 0 10px rgba(43,210,106,.55) inset, 0 0 0 3px rgba(43,210,106,.35); }
+  .thumbBadge { opacity:0.5; user-select:none; pointer-events:none; position:absolute; top:6px; right:6px; display:none; border:1px solid #2a2a2a; background:rgba(20,20,20,.9); color:#2bd26a; border-radius:6px; padding:3px 6px; font-size:13px; }
+  .card.upvoted .thumbBadge { display:block; }
+
+  /* hover prompt preview bar */
+  .promptHover { position:absolute; left:0; right:0; top:0; background:linear-gradient(to bottom, rgba(0,0,0,.72), rgba(0,0,0,0.30)); color:#ddd; font-size:11px; line-height:1.2; padding:4px 6px; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; transform:translateY(-100%); opacity:0; transition:transform .16s ease, opacity .16s ease; }
+  .promptHover:hover { height:min-content; white-space:initial; }
+  .card:hover .promptHover { transform:translateY(0); opacity:1; }
+
+  /* Placeholder (HTML, not SVG) */
+  .loadingWrap { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:8px; text-align:center; padding:6px; }
+  .ph { color:#aaa; font-size:12px; }
+  @keyframes spin { to { transform:rotate(360deg); } }
+  .miniSpinner { border:2px solid #444; border-top-color:#eee; border-radius:50%; width:18px; height:18px; animation:spin .8s linear infinite; }
+
+  /* Fullscreen & Save buttons */
+  .fsBtn { position:absolute; right:6px; bottom:6px; font-size:16px; border:1px solid #2a2a2a; background:rgba(20,20,20,.9); color:#eee; border-radius:6px; padding:4px 6px; display:none; }
+  .fsBtn:hover { background:#1a1a1a; }
+  .saveBtn { position:absolute; left:6px; bottom:6px; font-size:16px; border:1px solid #2a2a2a; background:rgba(20,20,20,.9); color:#eee; border-radius:6px; padding:4px 6px; display:none; }
+  .saveBtn:hover { background:#1a1a1a; }
+
+  /* Fullscreen overlay */
+  #fsOverlay { position:fixed; inset:0; display:none; z-index:200; background:rgba(0,0,0,.92); align-items:center; justify-content:center; padding:14px; }
+  #fsInner { max-width:96vw; max-height:96vh; display:flex; flex-direction:column; gap:8px; position:relative; }
+  #fsImg { max-width: min-content; margin: 0 auto; max-height:76vh; object-fit:contain; background:#000; border:1px solid #222; border-radius:8px; }
+  #fsPrompt { font-size:13px; line-height:1.35; border:1px solid #222; border-radius:8px; background:#0f0f0f; padding:10px; white-space:pre-wrap; color:#ddd; }
+  #fsClose { z-index:10; position:absolute; top:10px; right:10px; border:1px solid #444; background:#151515; color:#eee; border-radius:999px; width:32px; height:32px; }
+  /* upvote indicator in fullscreen */
+  #fsImg.upvoted { outline:3px solid #2bd26a; box-shadow:0 0 0 3px rgba(43,210,106,.35); }
+
+  /* copy button and actions row */
+  #fsActions { display:flex; justify-content:flex-end; gap:6px; }
+  #fsCopy { border:1px solid #2a2a2a; background:#141414; color:#eee; border-radius:8px; padding:6px 8px; font-size:12px; }
+  #fsCopy:hover { background:#1a1a1a; }
+
+  /* nav arrows */
+  .fsNav { position:fixed; top:50%; transform:translateY(-50%); z-index:201; border:1px solid #444; background:#151515; color:#eee; border-radius:999px; width:36px; height:36px; display:flex; align-items:center; justify-content:center; }
+  #fsPrev { left:10px; }
+  #fsNext { right:10px; }
+  .fsNav:hover { background:#1a1a1a; }
+
+  /* Composer (fixed bottom) */
+  #composerDock { display:none; position:fixed; left:0; right:0; bottom:0; z-index:10; background:rgba(10,10,10,.98); border-top:1px solid #222; }
+  #composerInner { max-width:1500px; margin:0 auto; padding:10px; }
+  #instWrap { position:relative; }
+  #instInput { width:100%; box-sizing:border-box; background:#101010; border:1px solid #2a2a2a; color:#eee; border-radius:10px; padding:12px 36px 12px 12px; font-size:14px; outline:none; resize:vertical; min-height:100px; }
+  .instIcon { position:absolute; right:10px; top:8px; width:18px; height:18px; display:none; align-items:center; justify-content:center; }
+  .spinner { border:2px solid #444; border-top-color:#eee; border-radius:50%; width:16px; height:16px; animation:spin .8s linear infinite; }
+  .tick { color:#2bd26a; font-size:18px; }
+
+  /* Help bubble */
+  #helpHint { display:none; position:fixed; left:50%; transform:translateX(-50%); bottom:140px; z-index:9; border:1px solid rgba(255,255,255,.2); background:linear-gradient(135deg,#2b6cff,#21d07a); color:#fff; border-radius:12px; padding:10px 12px; font-size:13px; font-weight:700; opacity:.98; box-shadow:0 10px 28px rgba(33,208,122,.35); animation:pulseGlow 2.2s ease-in-out infinite; }
+  @keyframes pulseGlow {
+    0% { transform:translateX(-50%) scale(1); box-shadow:0 0 0 0 rgba(33,208,122,.35); }
+    70% { transform:translateX(-50%) scale(1.02); box-shadow:0 0 0 12px rgba(33,208,122,0); }
+    100% { transform:translateX(-50%) scale(1); box-shadow:0 0 0 0 rgba(33,208,122,0); }
+  }
+
+  /* Refine tooltip after 10 likes */
+  #refineHint { display:none; position:fixed; left:50%; transform:translateX(-50%); bottom:160px; z-index:9; border:1px solid #2a2a2a; background:#141414; color:#eee; border-radius:10px; padding:8px 10px; font-size:12px; opacity:.95; }
+
+  /* Modal: Prompts + Log */
+  #promptsModal, #logModal, #commentsModal { position:fixed; inset:0; display:none; z-index:100; background:rgba(0,0,0,.7); align-items:center; justify-content:center; padding:14px; }
+  #promptsModalInner, #logModalInner, #commentsModalInner { width:min(950px,96vw); max-height:92vh; overflow:auto; border:1px solid #222; background:#0e0e0e; border-radius:12px; padding:10px; position:relative; }
+  #commentsModalInner { width: 96vw; padding: 0; overflow: hidden; }
+  #promptsModalTop, #logModalTop, #commentsModalTop { display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px; }
+  #commentsModalTop { margin-bottom:0px; }
+
+  #promptsAddBar { position:static; top:auto; z-index:1; background:#0e0e0e; padding:8px; border-bottom:1px solid #1e1e1e; }
+  #promptAddExplain { font-size:12px; opacity:.85; margin-bottom:6px; }
+  #promptAddRow { display:flex; gap:8px; align-items:center; }
+  #promptAddInput { flex:1; padding:10px 10px; border-radius:8px; border:1px solid #2a2a2a; background:#101010; color:#eee; font-size:12px; }
+  #addPromptBtn { padding:8px 12px; border-radius:8px; border:1px solid #2a2a2a; background:#1a1a1a; color:#fff; font-weight:600; }
+  #addPromptBtn:hover { background:#222; }
+
+  #promptsList { display:flex; flex-direction:column; gap:8px; }
+  .promptRow { border:1px solid #1a1a1a; background:#0b0b0b; border-radius:8px; padding:8px; font-size:12px; position:relative; }
+  .promptRowCopyBtn { z-index:10; border: 1px solid #2a2a2a; background:#141414; color:#eee; border-radius:8px; padding: 4px 6px; font-size:12px; position:absolute; bottom: 5px; right: 5px; cursor: pointer; }
+  .promptRowCopyBtn:hover { background:#1a1a1a; }
+  .promptMeta { font-size:11px; opacity:.85; margin-top:4px; }
+  .scoreBadge { display:inline-block; font-size:11px; opacity:.9; border:1px solid #2a2a2a; background:#131313; border-radius:6px; padding:2px 6px; margin-right:6px; }
+
+  /* Debug log list */
+  #logList { display:flex; flex-direction:column; gap:6px; }
+  .logRow { border:1px solid #1a1a1a; background:#0b0b0b; border-radius:8px; padding:6px; font-size:12px; white-space:pre-wrap; }
+  .logMeta { opacity:.7; font-size:11px; margin-bottom:4px; }
+
+  /* universal “X” for modals (top-right, fixed) */
+  .modalCloseX { position:fixed; top:10px; right:10px; z-index:101; border:1px solid #444; background:#151515; color:#eee; border-radius:999px; width:32px; height:32px; display:flex; align-items:center; justify-content:center; }
+  .modalCloseX:hover { background:#1a1a1a; }
+
+  /* Hide old inline close buttons (replaced by top-right X) */
+  #promptsModalClose, #logModalClose { display:none !important; }
+</style>
