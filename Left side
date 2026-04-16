@@ -1,0 +1,31 @@
+generateText = {import:ai-text-plugin}
+generateImage = {import:text-to-image-plugin}
+createMediaGallery = {import:create-media-gallery-plugin}
+tabbedCommentsPlugin = {import:tabbed-comments-plugin-v1}
+
+$meta
+  title = Image Prompt Optimizer (free, unlimited, no login)
+  description = Infinite iterative image prompt evolution using AI and your image votes.
+
+
+defaultCommentOptions
+  width = 100%
+  height = 100%
+  commentPlaceholderText = Add a friendly comment...
+  fullscreenButtonStyle = ""
+  customEmojis = {import:huge-emoji-list}
+
+
+commentChannels
+  chat
+  feedback
+
+// TODO:
+//  - for each image, show some debug info - e.g. instruction used to generate its prompt - mainly the 'dynamic' parts like seed prompts (including number of votes they had), diversity boosters, length modifier, etc.
+//  - copy button in the hover prompt expand element
+//  - vote within fullscreen view
+//  - reposition copy button within prompt div in fullscreen view
+//  - add note somewhere (prompts popoup?) explaining that it will likely take 10+ 'rounds' of voting to start getting good results
+//  - improve 'voted' UX (green border is perhaps not enough)
+//  - clicking background in fullscreen image mode should close it
+//  - add comments/feedback button to start screen in top right
